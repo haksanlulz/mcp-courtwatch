@@ -66,6 +66,8 @@ One of four near-identical civic servers converted together on 2026-07-29 (`mcp-
 
 **Hard gate:** a skipped rung makes the done-report say **BLOCKED**, not done. `prepublishOnly` (`build && typecheck && test`) enforces the code half mechanically. The npm channel itself is covered by `verify:pack`, which CI runs on every push.
 
+**npm publish is the operator's.** It ends with a 2FA browser approval: approve it while npm is still waiting, or pass `--otp=<code>`. A late approval fails with `E404` on `/-/v1/done?authId=...` and publishes nothing (2026-11-28, courtwatch 2.1.0: the first attempt read as done and the registry still served 1.1.0). Confirm with `npm view <name> version --prefer-online` before recording a publish.
+
 ## §5 Acceptance specs
 
 ### SPEC records-not-advice
