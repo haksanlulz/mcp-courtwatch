@@ -2160,8 +2160,9 @@ describe("a rejected token", () => {
   });
 });
 
-// The .mcpb manifest declares ${user_config.courtlistener_api_token} for an
-// OPTIONAL field. The bundle probe models a host that drops the entry when the
+// The .mcpb manifest declares ${user_config.courtlistener_api_token} for a
+// field that was OPTIONAL until 2026-11-28 and is required now; a host can
+// still launch with it unset. The bundle probe models a host that drops the entry when the
 // user leaves it blank; nothing in the mcpb package documents that a host must.
 // A host that substitutes nothing sends the placeholder verbatim.
 describe("an unsubstituted user_config placeholder is not a token", () => {

@@ -4,7 +4,7 @@
   "display_name": "CourtWatch",
   "version": "2.0.0",
   "description": "Free U.S. legal research over CourtListener: case-law and docket search, a free citator check, tables of authorities, RECAP filing histories, oral-argument transcripts, and citation verification that catches fabricated cites.",
-  "long_description": "An MCP server over CourtListener, the Free Law Project's open legal database. Built for legal aid, tenant defense, pro-se litigants and public-interest lawyers who cannot afford Westlaw or PACER.\n\nSeven of the eleven tools work with no account at all, including `cited_by` — the free citator check for who is still relying on a case — and `oral_argument_transcript`. A free CourtListener API token unlocks the other four and raises the rate limit on all of them; it is optional, so the server is useful the moment it is installed.\n\nEvery result is framed as raw public court records rather than as advice, in the payload itself, and `citation_lookup` exists so that a fabricated citation comes back unfound rather than plausible.",
+  "long_description": "An MCP server over CourtListener, the Free Law Project's open legal database. Built for legal aid, tenant defense, pro-se litigants and public-interest lawyers who cannot afford Westlaw or PACER.\n\nIt needs a free CourtListener API token. Since 2026-11-28 CourtListener refuses anonymous requests to every endpoint but its courts list, so the install dialog asks for the token. With it, all eleven tools work, including `cited_by` — the free citator check for who is still relying on a case — and `oral_argument_transcript`.\n\nEvery result is framed as raw public court records rather than as advice, in the payload itself, and `citation_lookup` exists so that a fabricated citation comes back unfound rather than plausible.",
   "author": {
     "name": "Abishai James",
     "url": "https://github.com/haksanlulz"
@@ -50,9 +50,9 @@
     "courtlistener_api_token": {
       "type": "string",
       "title": "CourtListener API token",
-      "description": "Free at courtlistener.com (create an account, then Profile > API). Without it only court_list works: on 2026-11-28 CourtListener refused anonymous requests (HTTP 401) for opinion_search, docket_lookup, judge_lookup, cited_by, oral_arguments and oral_argument_transcript, and case_detail, citation_lookup, case_authorities and docket_entries have always needed it. Sent only to courtlistener.com, as an Authorization header, and never logged.",
+      "description": "Required. Free at courtlistener.com (create an account, then Profile > API). Without it only court_list works: on 2026-11-28 CourtListener refused anonymous requests (HTTP 401) for opinion_search, docket_lookup, judge_lookup, cited_by, oral_arguments and oral_argument_transcript, and case_detail, citation_lookup, case_authorities and docket_entries have always needed it. Sent only to courtlistener.com, as an Authorization header, and never logged.",
       "sensitive": true,
-      "required": false
+      "required": true
     }
   },
   "tools": [

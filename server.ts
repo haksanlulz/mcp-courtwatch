@@ -186,8 +186,9 @@ const ORDER_BY: Record<string, string> = {
  *
  * The .mcpb manifest declares
  * `"COURTLISTENER_API_TOKEN": "${user_config.courtlistener_api_token}"` for a
- * field that is `required: false`, so what arrives in this variable when the
- * user leaves the field blank is up to the host. The bundle probe asserts the
+ * field that was `required: false` until 2026-11-28 and is required now. A
+ * host can still launch with it unset, and what arrives in this variable then
+ * is up to the host. The bundle probe asserts the
  * entry is dropped; the @anthropic-ai/mcpb package documents no such rule (its
  * README does not mention user_config and the v0.3 schema says nothing about
  * substitution), so that is an assumption about host behavior, not a contract.

@@ -72,7 +72,7 @@ Sources:
 
 **A token is needed (live check, 2026-11-28):** anonymous requests to `/search/`, `/people/` and `/audio/{id}/` answered HTTP 401, so every tool except `court_list` needs `COURTLISTENER_API_TOKEN`. (From 2026-11-04 anonymous searches had sometimes drawn an HTML human-verification page; on 2026-11-28 they were refused outright.) Configure `COURTLISTENER_API_TOKEN` in your MCP client's server environment using your account's API credentials, subject to CourtListener's access rules, or search manually at [CourtListener](https://www.courtlistener.com/). See the provider's [current API documentation](https://www.courtlistener.com/help/api/). Verification pages now produce an actionable error and are neither retried nor bypassed. If a token was already sent, the error says so without calling it invalid or exposing it. Historical keyless examples below describe the dated observations, not a guarantee of current access.
 
-**Bundle (.mcpb).** For a client that installs MCP bundles, build one and open it. No JSON to edit, and the API token is an optional field in the install dialog:
+**Bundle (.mcpb).** For a client that installs MCP bundles, build one and open it. No JSON to edit. The install dialog asks for the API token, which is required (since 2026-11-28):
 
 ```bash
 npm ci && npm run mcpb:pack     # writes build/mcp-courtwatch-<version>.mcpb

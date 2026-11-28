@@ -12,10 +12,11 @@
  * command from mcp_config with ${__dirname} substituted the way a host does,
  * spawns it, and speaks MCP JSON-RPC over stdio.
  *
- * COURTLISTENER_API_TOKEN is stripped from the child's environment. The token
- * is optional by design and seven tools are keyless; a probe that inherited the
- * author's token would prove nothing about the keyless path and would quietly
- * become a test that needs a secret.
+ * COURTLISTENER_API_TOKEN is stripped from the child's environment. The
+ * manifest marks the token required (2026-11-28), but the bundle must still
+ * start and serve tools/list without one, and court_list is still keyless. A
+ * probe that inherited the author's token would quietly become a test that
+ * needs a secret.
  *
  * Run: npm run verify:mcpb   (packs first, then probes)
  */
@@ -89,8 +90,9 @@ try {
   const args = cfg.args.map(subst);
 
   // This models ONE of the two things a host can do with an env entry whose
-  // user_config value the user left unset (the token is required: false, so
-  // that case is the normal one): drop the entry. The other is to pass the
+  // user_config value is unset (the token is required since 2026-11-28, so a
+  // conforming install dialog should not get here, but a host may still
+  // launch without it): drop the entry. The other is to pass the
   // "${user_config...}" placeholder through verbatim, and nothing in the mcpb
   // package documents which — so server.ts treats a bare placeholder as no
   // token rather than sending it as one.
