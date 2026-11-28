@@ -454,12 +454,11 @@ describe("opinion_search", () => {
     expect(lastInit().headers.Authorization).toBe("Token test-token");
   });
 
-  it("works without a token and omits the Authorization header", async () => {
+  it("refuses pre-flight without a token (anonymous /search/ answers 401 since 2026-11-28)", async () => {
     delete process.env.COURTLISTENER_API_TOKEN;
-    fetchMock.mockResolvedValueOnce(jsonResponse(SEARCH_OPINION));
-    const body = payload(await call("opinion_search", { q: "miranda" }));
-    expect(body.returned).toBe(1);
-    expect(lastInit().headers.Authorization).toBeUndefined();
+    const res: any = await call("opinion_search", { q: "miranda" });
+    expect(res.isError).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("returns an empty result set cleanly", async () => {
@@ -1437,16 +1436,13 @@ const SEARCH_OPINION_LIVE_SHAPE = {
 };
 
 describe("opinion_search carries the opinion ids", () => {
-  // cited_by is billed as the free, keyless citator and it takes an OPINION id.
-  // The only other documented route to one was case_detail's sub_opinion_ids,
-  // which reads a 401-gated endpoint — so without this field a token-less
-  // caller could not reach the keyless feature at all.
+  // cited_by takes an OPINION id. This field was added when cited_by was
+  // keyless and case_detail's sub_opinion_ids was the only other route; since
+  // 2026-11-28 both need a token, and this is still the one-call route.
   it("surfaces opinions[].id and .type from a live-shaped hit", async () => {
-    delete process.env.COURTLISTENER_API_TOKEN; // the point is that this works keyless
     fetchMock.mockResolvedValueOnce(jsonResponse(SEARCH_OPINION_LIVE_SHAPE));
     const body = payload(await call("opinion_search", { q: "obergefell", court: "scotus" }));
 
-    expect(lastInit().headers.Authorization).toBeUndefined();
     expect(body.results[0].cluster_id).toBe(8174675);
     expect(body.results[0].opinions).toEqual([{ id: 8136452, type: "lead-opinion" }]);
     // The snippet still comes out of the same array; both readers coexist.
@@ -1454,7 +1450,6 @@ describe("opinion_search carries the opinion ids", () => {
   });
 
   it("feeds cited_by directly: the id from a search hit is the id it queries on", async () => {
-    delete process.env.COURTLISTENER_API_TOKEN;
     fetchMock.mockResolvedValueOnce(jsonResponse(SEARCH_OPINION_LIVE_SHAPE));
     const search = payload(await call("opinion_search", { q: "obergefell" }));
     const opinionId = search.results[0].opinions[0].id;
@@ -1463,7 +1458,7 @@ describe("opinion_search carries the opinion ids", () => {
     const citing = payload(await call("cited_by", { opinion_id: opinionId }));
 
     expect(lastUrl().searchParams.get("q")).toBe(`cites:(${opinionId})`);
-    expect(lastInit().headers.Authorization).toBeUndefined(); // still keyless
+    expect(lastInit().headers.Authorization).toBe("Token test-token");
     expect(citing.total_citing).toBe(174);
   });
 
@@ -1735,13 +1730,12 @@ function audioRecord(over: Record<string, unknown> = {}) {
 }
 
 describe("oral_argument_transcript", () => {
-  it("returns the Whisper transcript, keyless, with the machine-generated provenance", async () => {
-    delete process.env.COURTLISTENER_API_TOKEN;
+  it("returns the Whisper transcript with the machine-generated provenance", async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse(audioRecord()));
     const body = payload(await call("oral_argument_transcript", { audio_id: 106247 }));
 
     expect(lastUrl().pathname).toBe("/api/rest/v4/audio/106247/");
-    expect(lastInit().headers.Authorization).toBeUndefined(); // the endpoint is keyless
+    expect(lastInit().headers.Authorization).toBe("Token test-token"); // token-only since 2026-11-28
     expect(body.stt_status).toBe(1);
     expect(body.stt_verdict).toBe("COMPLETE");
     expect(body.transcript_usable).toBe(true);
@@ -2084,7 +2078,8 @@ describe("a rejected token", () => {
   it.each([200, 403, 405, 503])("human verification on HTTP %s is actionable and never retried", async (status) => {
     delete process.env.COURTLISTENER_API_TOKEN;
     fetchMock.mockResolvedValue(textResponse('<!doctype html><html><title>Human Verification</title><p>Please verify you are human</p></html>', {ok:status===200,status}));
-    const res:any=await call('opinion_search',{q:'miranda'});
+    // court_list: the one tool that still sends anonymously (2026-11-28).
+    const res:any=await call('court_list',{limit:1});
     expect(res.isError).toBe(true);
     expect(res.content[1].text).toMatch(/human verification/i);
     expect(res.content[1].text).toContain('COURTLISTENER_API_TOKEN');
@@ -2134,7 +2129,7 @@ describe("a rejected token", () => {
       }),
     );
 
-    const res: any = await call("opinion_search", { q: "miranda" });
+    const res: any = await call("court_list", { limit: 1 }); // the one anonymous tool
     const text = res.content[1].text as string;
 
     expect(res.isError).toBe(true);
@@ -2170,12 +2165,12 @@ describe("an unsubstituted user_config placeholder is not a token", () => {
 
   it("is not sent as an Authorization header", async () => {
     process.env.COURTLISTENER_API_TOKEN = PLACEHOLDER;
-    fetchMock.mockResolvedValueOnce(jsonResponse(SEARCH_OPINION));
+    fetchMock.mockResolvedValueOnce(jsonResponse(COURTS));
 
-    const res: any = await call("opinion_search", { q: "miranda" });
+    const res: any = await call("court_list", { limit: 1 }); // the one anonymous tool
 
     expect(res.isError).toBeFalsy();
-    // Sending it 401s every keyless tool — and the 401 branch would then tell
+    // Sending it 401s the keyless tool — and the 401 branch would then tell
     // the user their token is stale when they never set one.
     expect(lastInit().headers.Authorization).toBeUndefined();
   });
@@ -2452,4 +2447,38 @@ describe("a token a header cannot carry", () => {
       expect(fetchMock).not.toHaveBeenCalled();
     },
   );
+});
+
+// Live 2026-11-28: /search/, /people/ and /audio/{id}/ answer HTTP 401 without a
+// token, and only /courts/ still answers anonymously. A tool on a token-only
+// endpoint refuses before any request leaves, the way case_detail always has:
+// an anonymous request spends a nonprofit's budget on a guaranteed refusal, and
+// sometimes draws a human-verification page instead of the 401.
+describe("token-only tools fail pre-flight without a token", () => {
+  it.each([
+    ["opinion_search", { q: "miranda" }],
+    ["docket_lookup", { q: "smith" }],
+    ["cited_by", { opinion_id: 2812209 }],
+    ["oral_arguments", { q: "habitability" }],
+    ["judge_lookup", { name_last: "Ginsburg" }],
+    ["oral_argument_transcript", { audio_id: 102928 }],
+  ])("%s names the setup step and makes no request", async (name, args) => {
+    delete process.env.COURTLISTENER_API_TOKEN;
+
+    const res: any = await call(name, args);
+
+    expect(res.isError).toBe(true);
+    expect(res.content[1].text).toContain("set COURTLISTENER_API_TOKEN");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("court_list still works without a token and sends none", async () => {
+    delete process.env.COURTLISTENER_API_TOKEN;
+    fetchMock.mockResolvedValueOnce(jsonResponse(COURTS));
+
+    const res: any = await call("court_list", { limit: 1 });
+
+    expect(res.isError).toBeFalsy();
+    expect(lastInit().headers.Authorization).toBeUndefined();
+  });
 });

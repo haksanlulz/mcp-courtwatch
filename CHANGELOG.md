@@ -10,7 +10,7 @@ The sections below were prepared after the last npm release and have not been pu
 
 `serverInfo.version` now reports 2.0.0; it had stayed at 1.3.0. `test/version.test.ts` holds it equal to `package.json` and `manifest.json`.
 
-Only `court_list` works without a token. On 2026-11-28 CourtListener answered anonymous requests to `/search/`, `/people/` and `/audio/{id}/` with HTTP 401, so `opinion_search`, `docket_lookup`, `cited_by`, `oral_arguments`, `judge_lookup` and `oral_argument_transcript` now need `COURTLISTENER_API_TOKEN` too. Their tool descriptions, the manifest and the README say so. The bundle's install dialog now marks the token required (`user_config.courtlistener_api_token.required: true`). No request logic changed: a server started without a token still serves `court_list` and returns setup guidance from the other tools.
+Only `court_list` works without a token. On 2026-11-28 CourtListener answered anonymous requests to `/search/`, `/people/` and `/audio/{id}/` with HTTP 401, so `opinion_search`, `docket_lookup`, `cited_by`, `oral_arguments`, `judge_lookup` and `oral_argument_transcript` now need `COURTLISTENER_API_TOKEN` too. Their tool descriptions, the manifest and the README say so. The bundle's install dialog now marks the token required (`user_config.courtlistener_api_token.required: true`). Without a token, those six tools now refuse before sending a request, the way `case_detail` always has, instead of spending a request on a certain 401 (or a human-verification page). `court_list` still works without one.
 
 ### 2.0.0 (prepared locally 2026-11-26, not yet published)
 

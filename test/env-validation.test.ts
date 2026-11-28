@@ -47,11 +47,14 @@ beforeEach(() => {
   // The warning is written at import time, so the spy has to exist first.
   stderr = vi.spyOn(console, "error").mockImplementation(() => {});
   for (const name of NUMERIC_ENV) delete process.env[name];
-  delete process.env.COURTLISTENER_API_TOKEN;
+  // opinion_search needs a token pre-flight since 2026-11-28; this file tests
+  // pacing and env parsing, not auth.
+  process.env.COURTLISTENER_API_TOKEN = "test-token";
 });
 
 afterEach(() => {
   for (const name of NUMERIC_ENV) delete process.env[name];
+  delete process.env.COURTLISTENER_API_TOKEN;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });

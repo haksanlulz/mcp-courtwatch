@@ -44,7 +44,9 @@ function search(client: Client, q: string) {
 beforeEach(() => {
   fetchMock = vi.fn();
   vi.stubGlobal("fetch", fetchMock);
-  delete process.env.COURTLISTENER_API_TOKEN;
+  // opinion_search needs a token pre-flight since 2026-11-28; this file tests
+  // pacing and env parsing, not auth.
+  process.env.COURTLISTENER_API_TOKEN = "test-token";
   process.env.COURTWATCH_THROTTLE_MS = String(GAP);
   vi.useFakeTimers();
 });
@@ -52,6 +54,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   delete process.env.COURTWATCH_THROTTLE_MS;
+  delete process.env.COURTLISTENER_API_TOKEN;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
