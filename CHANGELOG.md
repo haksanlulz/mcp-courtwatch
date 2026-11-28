@@ -6,7 +6,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [2.1.0] - 2026-11-28
 
-Released as the GitHub tag `v2.1.0`, with the `.mcpb` bundle attached; not published to npm (npm still serves 1.1.0). This is the first release since 1.1.0. It includes the 2.0.0 and 1.3.0 notes below, which were prepared locally and never released on their own.
+Released as the GitHub tag `v2.1.0`, with the `.mcpb` bundle attached, and published to npm as `@haksanlulz/mcp-courtwatch@2.1.0` on 2026-11-28. This is the first release since 1.1.0. It includes the 2.0.0 and 1.3.0 notes below, which were prepared locally and never released on their own.
 
 ### Since the 2.0.0 notes
 
