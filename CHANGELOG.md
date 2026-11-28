@@ -4,11 +4,13 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
-The sections below were prepared after the last npm release and have not been published.
+## [2.1.0] - 2026-11-28
 
-### Fixed since the 2.0.0 notes
+Released as the GitHub tag `v2.1.0`, with the `.mcpb` bundle attached; not published to npm (npm still serves 1.1.0). This is the first release since 1.1.0. It includes the 2.0.0 and 1.3.0 notes below, which were prepared locally and never released on their own.
 
-`serverInfo.version` now reports 2.0.0; it had stayed at 1.3.0. `test/version.test.ts` holds it equal to `package.json` and `manifest.json`.
+### Since the 2.0.0 notes
+
+`serverInfo.version` reports the package version; it had stayed at 1.3.0 through the 2.0.0 notes. `test/version.test.ts` holds it equal to `package.json` and `manifest.json`.
 
 Only `court_list` works without a token. On 2026-11-28 CourtListener answered anonymous requests to `/search/`, `/people/` and `/audio/{id}/` with HTTP 401, so `opinion_search`, `docket_lookup`, `cited_by`, `oral_arguments`, `judge_lookup` and `oral_argument_transcript` now need `COURTLISTENER_API_TOKEN` too. Their tool descriptions, the manifest and the README say so. The bundle's install dialog now marks the token required (`user_config.courtlistener_api_token.required: true`). Without a token, those six tools now refuse before sending a request, the way `case_detail` always has, instead of spending a request on a certain 401 (or a human-verification page). `court_list` still works without one.
 
@@ -32,5 +34,6 @@ Recognize upstream human-verification HTML, including HTTP 200/403/405/503, with
 
 Published to npm as `@haksanlulz/mcp-courtwatch@1.1.0`; its notes were not kept in this file. The state at release is the git tag `v1.1.0`.
 
-[Unreleased]: https://github.com/haksanlulz/mcp-courtwatch/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/haksanlulz/mcp-courtwatch/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/haksanlulz/mcp-courtwatch/compare/v1.1.0...v2.1.0
 [1.1.0]: https://github.com/haksanlulz/mcp-courtwatch/releases/tag/v1.1.0
