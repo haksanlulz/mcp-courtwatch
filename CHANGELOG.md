@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Security
+
+- A rejected numeric setting no longer echoes its value to stderr; the warning names the setting, the limit and the default used. `test/log-privacy.test.ts` plants a name, a phone, an email, an address, a message body and a key through every tool and every setting, and finds none of them in stdout or stderr (app standard ALL-5).
+
 ## [2.1.0] - 2026-11-28
 
 Released as the GitHub tag `v2.1.0`, with the `.mcpb` bundle attached, and published to npm as `@haksanlulz/mcp-courtwatch@2.1.0` on 2026-11-28. This is the first release since 1.1.0. It includes the 2.0.0 and 1.3.0 notes below, which were prepared locally and never released on their own.

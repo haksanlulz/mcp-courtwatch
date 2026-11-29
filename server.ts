@@ -64,7 +64,7 @@ function envInt(name: string, fallback: number, min: number): number {
   const n = Number(trimmed);
   if (trimmed === "" || !Number.isInteger(n) || n < min) {
     console.error(
-      `mcp-courtwatch: ${name}=${JSON.stringify(raw)} is not an integer >= ${min}; using the default ${fallback}.`,
+      `mcp-courtwatch: ${name} is not an integer >= ${min}; using the default ${fallback}.`,
     );
     return fallback;
   }
