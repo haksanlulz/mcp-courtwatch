@@ -89,7 +89,13 @@ if (install.status !== 0) fail(`staged install failed: ${install.stderr?.slice(0
 ok("installed runtime dependencies into the stage (no devDependencies)");
 
 // --- 4. validate, then pack ------------------------------------------------
-const mcpb = (args, opts = {}) => spawnSync("npx", ["mcpb", ...args], { shell: true, encoding: "utf8", ...opts });
+// The mcpb CLI runs as a plain node script, without a shell: through `npx` and
+// shell:true, a stage or output path containing a space was split into two
+// arguments.
+const mcpbPkgDir = join(repo, "node_modules", "@anthropic-ai", "mcpb");
+const mcpbBin = JSON.parse(readFileSync(join(mcpbPkgDir, "package.json"), "utf8")).bin;
+const mcpbCli = join(mcpbPkgDir, typeof mcpbBin === "string" ? mcpbBin : Object.values(mcpbBin)[0]);
+const mcpb = (args, opts = {}) => spawnSync(process.execPath, [mcpbCli, ...args], { encoding: "utf8", ...opts });
 
 const validated = mcpb(["validate", "manifest.json"], { cwd: stage });
 if (validated.status !== 0) {

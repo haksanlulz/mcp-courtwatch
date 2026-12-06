@@ -27,11 +27,32 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const fail = (m) => {
+/** Before the temp dir and the child exist there is nothing to clean up. */
+const abort = (m) => {
   console.error(`FAIL: ${m}`);
   process.exit(1);
 };
+/**
+ * Inside the probe a verdict is THROWN, never process.exit()ed: exit() skips
+ * the finally block, which is the only place the server child is stopped and
+ * the unpacked bundle removed, so every FAIL and every SKIP leaked both.
+ */
+class Verdict extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+const fail = (m) => {
+  throw new Verdict(1, `FAIL: ${m}`);
+};
 const ok = (m) => console.log(`  ok  ${m}`);
+
+// The mcpb CLI runs as a plain node script, without a shell: through `npx` and
+// shell:true, a bundle or temp path containing a space was split in two.
+const mcpbPkgDir = join(repo, "node_modules", "@anthropic-ai", "mcpb");
+const mcpbBin = JSON.parse(readFileSync(join(mcpbPkgDir, "package.json"), "utf8")).bin;
+const mcpbCli = join(mcpbPkgDir, typeof mcpbBin === "string" ? mcpbBin : Object.values(mcpbBin)[0]);
 
 /**
  * Error text that says something about the network or about CourtListener, and
@@ -43,17 +64,14 @@ const NOT_A_VERDICT_ON_THE_BUNDLE =
 const manifestSrc = JSON.parse(readFileSync(join(repo, "manifest.json"), "utf8"));
 const bundle =
   process.env.MCPB_BUNDLE ?? join(repo, "build", `${manifestSrc.name}-${manifestSrc.version}.mcpb`);
-if (!existsSync(bundle)) fail(`no bundle at ${bundle} — run npm run mcpb:pack first`);
+if (!existsSync(bundle)) abort(`no bundle at ${bundle} — run npm run mcpb:pack first`);
 console.log(`mcpb-probe: ${bundle}`);
 
 const dir = mkdtempSync(join(tmpdir(), "mcpbprobe-"));
 let child;
 try {
   // --- 1. unpack, as an installer's host does ------------------------------
-  const unpacked = spawnSync("npx", ["mcpb", "unpack", bundle, dir], {
-    shell: true,
-    encoding: "utf8",
-  });
+  const unpacked = spawnSync(process.execPath, [mcpbCli, "unpack", bundle, dir], { encoding: "utf8" });
   if (unpacked.status !== 0) fail(`mcpb unpack failed: ${(unpacked.stdout ?? "") + (unpacked.stderr ?? "")}`);
 
   const manifestPath = join(dir, "manifest.json");
@@ -104,7 +122,10 @@ try {
   }
   ok(`launching: ${cfg.command} ${args.map((a) => (a === args[0] ? "<bundle>/" + entry : a)).join(" ")} (no token in env)`);
 
-  child = spawn(cfg.command, args, { stdio: ["pipe", "pipe", "pipe"], cwd: dir, env: childEnv, shell: true });
+  // No shell: a host launches command + args as an argv, so a ${__dirname}
+  // with a space stays one argument, and kill() reaches the server itself
+  // rather than a shell that leaves the server running.
+  child = spawn(cfg.command, args, { stdio: ["pipe", "pipe", "pipe"], cwd: dir, env: childEnv });
   let out = "";
   let err = "";
   child.stdout.on("data", (d) => (out += d));
@@ -151,7 +172,8 @@ try {
   }
   ok(`served version matches the bundle (${manifest.version})`);
 
-  send({ jsonrpc: "2.0", id: 2, method: "notifications/initialized", params: {} });
+  // A notification carries no id; with one it is a request for an unknown method.
+  send({ jsonrpc: "2.0", method: "notifications/initialized" });
   send({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} });
   const listed = await waitFor(3, 15000);
   const tools = listed?.result?.tools;
@@ -209,16 +231,14 @@ try {
     // likely one.
     if (NOT_A_VERDICT_ON_THE_BUNDLE.test(text)) {
       console.log(`  SKIP keyless ${KEYLESS_TOOL}: upstream said "${text.slice(0, 160)}"`);
-      console.log("PASS (with 1 skipped) — the bundle starts and serves its tools; the live call could not be made.");
-      process.exit(0);
+      throw new Verdict(0, "PASS (with 1 skipped) — the bundle starts and serves its tools; the live call could not be made.");
     }
     // Upstream withdrawing anonymous access from the last keyless endpoint is
     // a fact about CourtListener, not about this bundle: the server read no
     // token (it was stripped) and said so. Named, never a pass.
     if (/HTTP 401|Anonymous API access is unavailable/i.test(text)) {
       console.log(`  SKIP keyless ${KEYLESS_TOOL}: no tool is keyless any more — upstream refused anonymous access: "${text.slice(0, 160)}"`);
-      console.log("PASS (with 1 skipped) — the bundle starts and serves its tools; no keyless call exists to make.");
-      process.exit(0);
+      throw new Verdict(0, "PASS (with 1 skipped) — the bundle starts and serves its tools; no keyless call exists to make.");
     }
     fail(`keyless ${KEYLESS_TOOL} returned an error: ${text.slice(0, 400)}`);
   }
@@ -234,15 +254,31 @@ try {
   ok(`keyless ${KEYLESS_TOOL} -> ${body.returned} court(s): ${body.courts[0]?.id ?? "?"} ${body.courts[0]?.full_name ?? ""}`);
 
   console.log("PASS — the bundle installs, starts through its own mcp_config, and answers a keyless call.");
+} catch (e) {
+  if (!(e instanceof Verdict)) throw e;
+  (e.code === 0 ? console.log : console.error)(e.message);
+  process.exitCode = e.code;
 } finally {
-  try {
-    child?.kill();
-  } catch {
-    /* already gone */
+  // Close stdin first so the server can exit on its own; kill only if it has
+  // not. Windows holds the directory until the child really exits; an EBUSY
+  // during teardown is not a verdict on the artifact.
+  if (child && child.exitCode === null && child.signalCode === null) {
+    const exited = new Promise((r) => child.once("exit", r));
+    try {
+      child.stdin.end();
+    } catch {
+      /* already closed */
+    }
+    const timer = (ms) => new Promise((r) => setTimeout(r, ms));
+    if ((await Promise.race([exited.then(() => true), timer(2000).then(() => false)])) === false) {
+      try {
+        child.kill();
+      } catch {
+        /* already gone */
+      }
+      await Promise.race([exited, timer(3000)]);
+    }
   }
-  // Windows holds the directory until the child really exits; an EBUSY during
-  // teardown is not a verdict on the artifact.
-  await new Promise((r) => setTimeout(r, 500));
   try {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   } catch {

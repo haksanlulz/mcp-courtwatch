@@ -176,6 +176,7 @@ Call `citation_lookup` with `{ "text": "Tenants are protected here. See Roe v. W
 ```json
 {
   "query": { "text_chars": 107 },
+  "citations_recognized": 2,
   "citations_checked": 2,
   "found": 1,
   "not_found": 1,

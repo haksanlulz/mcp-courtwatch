@@ -57,20 +57,25 @@ const UA = "mcp-courtwatch/1.0 (+https://github.com/haksanlulz/mcp-courtwatch)";
  * stderr, not stdout: stdout is the MCP stdio channel and any stray byte there
  * corrupts the JSON-RPC stream.
  */
-function envInt(name: string, fallback: number, min: number): number {
+function envInt(name: string, fallback: number, min: number, max: number = Number.MAX_SAFE_INTEGER): number {
   const raw = process.env[name];
   if (raw === undefined) return fallback;
   const trimmed = raw.trim();
   const n = Number(trimmed);
-  if (trimmed === "" || !Number.isInteger(n) || n < min) {
+  if (trimmed === "" || !Number.isInteger(n) || n < min || n > max) {
+    const range = max === Number.MAX_SAFE_INTEGER ? `>= ${min}` : `from ${min} to ${max}`;
     console.error(
-      `mcp-courtwatch: ${name} is not an integer >= ${min}; using the default ${fallback}.`,
+      `mcp-courtwatch: ${name} is not an integer ${range}; using the default ${fallback}.`,
     );
     return fallback;
   }
   return n;
 }
 
+/** Largest delay setTimeout honours. Node clamps anything above it to 1 ms
+ * (TimeoutOverflowWarning), so an over-large throttle would remove the spacing
+ * it was set to add. */
+const MAX_TIMER_MS = 2_147_483_647;
 /** Minimum spacing between outbound API calls (polite throttle). New
  * CourtListener accounts are throttled at 5 requests/min; set
  * COURTWATCH_THROTTLE_MS=13000 to pace under that until the account limit
@@ -83,7 +88,7 @@ function envInt(name: string, fallback: number, min: number): number {
  * fell back with none of the stderr line its three siblings write. 0 is still a
  * legitimate value (the offline suite sets it deliberately) — envInt's minimum
  * is 0, and what it rejects is "" and everything unparseable. */
-const THROTTLE_MS = envInt("COURTWATCH_THROTTLE_MS", 200, 0);
+const THROTTLE_MS = envInt("COURTWATCH_THROTTLE_MS", 200, 0, MAX_TIMER_MS);
 /** Upper bound on results returned by a single search/list tool call. */
 const MAX_RESULTS = 50;
 /**
@@ -149,9 +154,41 @@ const CITATION_TEXT_CAP = 64_000;
  * Over-stripping only means this client removed a leading character itself and
  * counted it; UNDER-stripping would leave one for the server to remove after
  * the count, which is exactly the shift being fixed.
+ *
+ * The TRAILING run is different: it only feeds the length guard, and the text
+ * is sent with it still attached, so the server's own strip decides the length.
+ * A superset there under-counts: JS \s includes U+FEFF, which Python keeps, so
+ * a 64,000-character text ending in U+FEFF passed the guard and was refused
+ * upstream. The trailing set is therefore Python's str.isspace() set exactly.
  */
 const PY_STRIP_LEADING_RE = /^[\s\u001c-\u001f\u0085]+/;
-const PY_STRIP_TRAILING_RE = /[\s\u001c-\u001f\u0085]+$/;
+const PY_STRIP_TRAILING_RE =
+  /[\t\n\u000b\f\r\u001c-\u001f \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/;
+
+/** Code points in a string: what Python's len() counts. */
+function codePointLength(s: string): number {
+  let n = 0;
+  for (const _ of s) n++;
+  return n;
+}
+
+/**
+ * Map Python (code-point) offsets in `s` to JS (UTF-16) offsets. eyecite's
+ * span() indexes a Python str, so an astral character before a cite (an emoji,
+ * a math letter) moves every later offset by one per character. Identity when
+ * `s` has no surrogate pairs, which is the common case.
+ */
+function codePointToUtf16(s: string): (cp: number) => number {
+  if (!/[\uD800-\uDFFF]/.test(s)) return (cp) => cp;
+  const map: number[] = [];
+  let unit = 0;
+  for (const ch of s) {
+    map.push(unit);
+    unit += ch.length;
+  }
+  map.push(unit);
+  return (cp) => (cp >= 0 && cp < map.length ? map[cp] : cp + (unit - (map.length - 1)));
+}
 /**
  * Citations actually checked per citation-lookup call (CourtListener's
  * MAX_CITATIONS_PER_REQUEST, default 250; cl/settings/project/citations.py).
@@ -517,7 +554,9 @@ async function clGet(
   opts: {
     requireAuth?: boolean;
     expectResults?: string;
-    expectDetail?: { id: number; source: string };
+    /** redirectPath: a detail endpoint (e.g. "/clusters/") whose documented
+     * redirects to a replacement record are accepted, see redirectTargetId. */
+    expectDetail?: { id: number; source: string; redirectPath?: string };
     /** The caller's own free text, when this request carries any. Decides
      * whether a "review your query" 500 is the parser or the cluster. */
     callerQuery?: string;
@@ -534,8 +573,10 @@ async function clGet(
     if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, String(v));
   }
 
+  let finalUrl: string | null = null;
   const value = await withRetry(async () => {
     const res = await throttled(() => fetch(url, { headers, signal: AbortSignal.timeout(HTTP_TIMEOUT_MS) }));
+    finalUrl = res.redirected && typeof res.url === "string" ? res.url : null;
     return readClResponse(res, {
       tokenAttached: headers.Authorization !== undefined,
       callerQuery: opts.callerQuery,
@@ -559,10 +600,37 @@ async function clGet(
   // case_detail / oral_argument_transcript kept throwing with ZERO network
   // calls for CACHE_TTL_MS after upstream recovered.
   if (opts.expectDetail !== undefined) {
-    expectDetail(value, opts.expectDetail.id, opts.expectDetail.source);
+    const { id, source, redirectPath } = opts.expectDetail;
+    const redirectedTo = redirectPath ? redirectTargetId(finalUrl, redirectPath) : null;
+    expectDetail(value, redirectedTo ?? id, source);
   }
   cacheSet(cacheKey, value);
   return value;
+}
+
+/**
+ * The record id a followed redirect landed on, or null.
+ *
+ * OpinionClusterViewSet.retrieve (cl/search/api_views.py) answers a merged or
+ * replaced cluster with HTTP 301 to its replacement, and fetch follows it, so
+ * the body carries the NEW id and expectDetail refused a documented answer as
+ * a corrupt one. Only a redirect that stays on the API origin and lands on the
+ * same detail endpoint counts; anything else keeps the strict id check.
+ */
+function redirectTargetId(finalUrl: string | null, detailPath: string): number | null {
+  if (!finalUrl) return null;
+  let u: URL;
+  try {
+    u = new URL(finalUrl);
+  } catch {
+    return null;
+  }
+  const api = new URL(CL_API);
+  if (u.origin !== api.origin) return null;
+  const prefix = `${api.pathname}${detailPath}`;
+  if (!u.pathname.startsWith(prefix)) return null;
+  const m = /^(\d+)\/?$/.exec(u.pathname.slice(prefix.length));
+  return m ? Number(m[1]) : null;
 }
 
 /**
@@ -796,14 +864,42 @@ function normalizeCitations(v: unknown): string[] {
   return out;
 }
 
+/**
+ * Inline elements: they mark up text inside a word or a sentence and are not a
+ * word boundary. html_with_citations wraps every cite in <span><a>…</a></span>,
+ * so turning these into spaces put a space between a cite and its comma, and a
+ * `find` for the text as printed missed it.
+ */
+const INLINE_TAG_RE =
+  /<\/?(?:a|abbr|b|bdi|bdo|cite|code|del|dfn|em|font|i|ins|kbd|mark|q|s|samp|small|span|strike|strong|sub|sup|tt|u|var)\b[^>]*>/gi;
+
+/** Named entities seen in opinion HTML; anything else is left as written. */
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ",
+  sect: "§", para: "¶", copy: "©", reg: "®", deg: "°",
+  ndash: "–", mdash: "—", hellip: "…", middot: "·", bull: "•",
+  lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”",
+  laquo: "«", raquo: "»", frac12: "½", frac14: "¼", frac34: "¾",
+  ensp: " ", emsp: " ", thinsp: " ", shy: "",
+};
+
+/** Decode entities in ONE pass, so "&amp;lt;" becomes "&lt;" and not "<". */
+function decodeEntities(s: string): string {
+  return s.replace(/&(#[0-9]+|#x[0-9a-f]+|[a-z][a-z0-9]*);/gi, (whole, ref: string) => {
+    if (ref[0] === "#") {
+      const cp = ref[1] === "x" || ref[1] === "X" ? parseInt(ref.slice(2), 16) : parseInt(ref.slice(1), 10);
+      return Number.isInteger(cp) && cp > 0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)
+        ? String.fromCodePoint(cp)
+        : whole;
+    }
+    const named = NAMED_ENTITIES[ref.toLowerCase()];
+    return named ?? whole;
+  });
+}
+
 /** Strip HTML tags to plain text (for opinion bodies stored only as HTML/XML). */
 function stripTags(html: string): string {
-  return html
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
+  return decodeEntities(html.replace(INLINE_TAG_RE, "").replace(/<[^>]+>/g, " "))
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -1146,7 +1242,14 @@ function normalizeOpinionDetail(o: Row, offset: number, maxChars: number, find?:
     // Search the original string: lowercasing Unicode can change its length and
     // move offsets. Escape every regex metacharacter so find is a literal phrase.
     const pattern = new RegExp(find.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
-    pattern.lastIndex = offset;
+    // A /u regex whose lastIndex sits on the low half of a surrogate pair backs
+    // up to the pair's start, which would report a match BEFORE `offset`. Step
+    // forward to the next code-point boundary instead.
+    const insidePair =
+      offset > 0 &&
+      /[\uD800-\uDBFF]/.test(full.charAt(offset - 1)) &&
+      /[\uDC00-\uDFFF]/.test(full.charAt(offset));
+    pattern.lastIndex = insidePair ? offset + 1 : offset;
     const match = pattern.exec(full);
     found = match !== null;
     if (match) start = match.index;
@@ -1230,7 +1333,11 @@ function normalizeCitationMatch(c: Row): Record<string, unknown> {
  * FullCaseCitation and ShortCaseCitation (the annotation on
  * CitationLookupViewSet.citation_list), so both shapes reach this function.
  */
-function normalizeCitationResult(r: Row, indexOffset = 0): Record<string, unknown> {
+function normalizeCitationResult(
+  r: Row,
+  indexOffset = 0,
+  toUtf16: (cp: number) => number = (cp) => cp,
+): Record<string, unknown> {
   const status = num(r.status);
   const meaning =
     status != null
@@ -1246,8 +1353,8 @@ function normalizeCitationResult(r: Row, indexOffset = 0): Record<string, unknow
     normalized_citations: Array.isArray(r.normalized_citations)
       ? (r.normalized_citations as unknown[]).map((x) => str(x)).filter((x): x is string => x != null)
       : [],
-    start_index: num(r.start_index) == null ? null : num(r.start_index)! + indexOffset,
-    end_index: num(r.end_index) == null ? null : num(r.end_index)! + indexOffset,
+    start_index: num(r.start_index) == null ? null : toUtf16(num(r.start_index)!) + indexOffset,
+    end_index: num(r.end_index) == null ? null : toUtf16(num(r.end_index)!) + indexOffset,
     matches: clusters.map(normalizeCitationMatch),
   };
 }
@@ -1284,6 +1391,8 @@ function normDate(v: unknown, label: string): string | undefined {
     !m ||
     !d ||
     Number.isNaN(d.getTime()) ||
+    // JS Date has a year 0; Python's datetime.date (MINYEAR = 1) does not.
+    Number(m[1]) < 1 ||
     d.getUTCFullYear() !== Number(m[1]) ||
     d.getUTCMonth() + 1 !== Number(m[2]) ||
     d.getUTCDate() !== Number(m[3])
@@ -1419,6 +1528,31 @@ function validateArgs(toolName: string, accepted: string[], args: Record<string,
     `${toolName} does not accept ${described.join(", ")}. ` +
       `Accepted arguments: ${accepted.join(", ")}. Nothing was queried.`,
   );
+}
+
+/**
+ * Reject argument VALUES whose type the schema does not declare. Same reason as
+ * validateArgs: the SDK does not apply inputSchema, and the coercing readers
+ * (num, str) turned id: [1] into 1 and q: {...} into "[object Object]", while
+ * include_transcript_status: "true" silently became false. A numeric string
+ * stays accepted for integer arguments, as num() has always read it.
+ */
+function validateArgTypes(toolName: string, props: Record<string, { type?: string }>, args: Row): void {
+  const bad: string[] = [];
+  for (const [key, value] of Object.entries(args)) {
+    const type = props[key]?.type;
+    if (value === undefined || value === null || !type) continue;
+    const ok =
+      type === "boolean"
+        ? typeof value === "boolean"
+        : type === "integer" || type === "number"
+          ? typeof value === "number" || typeof value === "string"
+          : type === "string"
+            ? typeof value === "string" || typeof value === "number"
+            : true;
+    if (!ok) bad.push(`"${key}" must be ${type === "integer" ? "an integer" : `a ${type}`}, got ${Array.isArray(value) ? "an array" : typeof value}`);
+  }
+  if (bad.length) throw new Error(`${toolName}: ${bad.join("; ")}. Nothing was queried.`);
 }
 
 /** Declared argument names of a tool, from the same list ListTools serves. */
@@ -1930,7 +2064,10 @@ async function courtList(args: Row): Promise<unknown> {
   return {
     query: { jurisdiction: jurisdiction ?? null, q: str(args.q) ?? null },
     returned: courts.length,
-    ...(nameFilter ? { complete } : {}),
+    // Without a filter `complete` would only ever say "did not read the whole
+    // table", which is expected; it is reported when the rate limit cut the
+    // walk short of `limit`, since then fewer courts came back than asked for.
+    ...(nameFilter || rateLimited ? { complete } : {}),
     // The walk can stop at MAX_COURT_PAGES on a table that only grows, and the
     // note used to claim the full table either way — so past the cap the filter
     // would run over a prefix while the payload said it had searched all of it.
@@ -1938,7 +2075,9 @@ async function courtList(args: Row): Promise<unknown> {
       ? complete
         ? "The q filter is applied across the full courts table, paged server-side; scope by jurisdiction to page less."
         : `${rateLimited ? "CourtListener's rate limit stopped the walk" : `The walk stopped after ${COURT_WALK_PAGES} pages (COURTWATCH_COURT_WALK_PAGES)`}, so this filter ran over the first ${rows.length} courts only — a court past that point cannot appear here even if it matches. Scope by jurisdiction.`
-      : undefined,
+      : rateLimited
+        ? `CourtListener's rate limit stopped the walk after ${rows.length} courts, short of the ${limit} asked for. Retry later for the rest.`
+        : undefined,
     courts,
   };
 }
@@ -1977,8 +2116,21 @@ async function caseDetail(args: Row): Promise<unknown> {
     return normalizeOpinionDetail(expectDetail(o, id, source), offset, maxChars, find);
   }
   const source = `case_detail (/clusters/${id}/)`;
-  const c = await clGet(`/clusters/${id}/`, {}, { requireAuth: true, expectDetail: { id, source } });
-  return normalizeClusterDetail(expectDetail(c, id, source));
+  const c = await clGet(`/clusters/${id}/`, {}, {
+    requireAuth: true,
+    expectDetail: { id, source, redirectPath: "/clusters/" },
+  });
+  // clGet only returns (or caches) a body whose id is the requested one or the
+  // target of a same-endpoint redirect, so a different id here is a redirect.
+  const canonicalId = num((c as Row)?.id);
+  if (canonicalId === id) return normalizeClusterDetail(expectDetail(c, id, source));
+  return {
+    ...normalizeClusterDetail(c as Row),
+    requested_id: id,
+    redirect_note:
+      `Cluster ${id} no longer exists under that id; CourtListener redirected it to cluster ${canonicalId}, ` +
+      "its replacement (a merged or re-imported record). Cite the canonical id.",
+  };
 }
 
 async function citationLookup(args: Row): Promise<unknown> {
@@ -2019,7 +2171,9 @@ async function citationLookup(args: Row): Promise<unknown> {
   //
   // Nothing is truncated: a verifier that silently drops the tail of a brief
   // would pass exactly the citations it never checked.
-  const validatedLength = sent.replace(PY_STRIP_TRAILING_RE, "").length;
+  // Counted in code points, as Python's len() counts: an astral character is
+  // two UTF-16 units and one character to the server's max_length.
+  const validatedLength = codePointLength(sent.replace(PY_STRIP_TRAILING_RE, ""));
   if (validatedLength > CITATION_TEXT_CAP) {
     throw new Error(
       `text is ${validatedLength} characters once surrounding whitespace is stripped; the CourtListener ` +
@@ -2056,7 +2210,8 @@ async function citationLookup(args: Row): Promise<unknown> {
     );
   }
   const rows = json as Row[];
-  const results = rows.map((r) => normalizeCitationResult(r, indexOffset));
+  const toUtf16 = codePointToUtf16(sent);
+  const results = rows.map((r) => normalizeCitationResult(r, indexOffset, toUtf16));
 
   const found = results.filter((r) => r.verified === true).length;
   const notFound = results.filter((r) => r.verdict === "NOT_FOUND").length;
@@ -2077,7 +2232,10 @@ async function citationLookup(args: Row): Promise<unknown> {
 
   return {
     query: { text_chars: sent.length },
-    citations_checked: results.length,
+    // Every citation the extractor recognized, checked or not.
+    citations_recognized: results.length,
+    // Over-cap citations come back flagged and were NOT looked up.
+    citations_checked: results.length - notChecked,
     found,
     not_found: notFound,
     invalid,
@@ -2186,6 +2344,29 @@ async function citedBy(args: Row): Promise<unknown> {
   };
 }
 
+/**
+ * The cursor to continue an -id-ordered DRF list from, after `limit` sliced the
+ * page.
+ *
+ * /opinions-cited/ and /docket-entries/ serve a fixed 20-row page and ignore
+ * page_size (live: /opinions-cited/?citing_opinion=108713&page_size=3 returned
+ * 20 rows). Upstream's `next` therefore starts after the whole page, and a
+ * caller who paged with it after a smaller `limit` silently lost every sliced
+ * row. Both viewsets order by "-id" (cl/search/api_views.py), so DRF's
+ * CursorPagination position is a row id: base64("p=<id>") continues strictly
+ * after that row. Built only when rows were actually dropped; otherwise
+ * upstream's own cursor is returned unchanged.
+ */
+function continuationCursor(raw: Row[], kept: number, upstreamNext: unknown): string | null {
+  if (kept < raw.length && kept > 0) {
+    const lastId = num(raw[kept - 1].id);
+    if (lastId != null && Number.isInteger(lastId)) {
+      return Buffer.from(`p=${lastId}`, "ascii").toString("base64");
+    }
+  }
+  return extractCursor(upstreamNext);
+}
+
 async function caseAuthorities(args: Row): Promise<unknown> {
   const opinionId = num(args.opinion_id);
   if (opinionId == null || !Number.isInteger(opinionId) || opinionId <= 0) {
@@ -2206,12 +2387,13 @@ async function caseAuthorities(args: Row): Promise<unknown> {
   const source = "case_authorities (/opinions-cited/)";
   const json = await clGet(
     "/opinions-cited/",
-    { citing_opinion: opinionId, page_size: limit, cursor: cursor ?? undefined },
+    { citing_opinion: opinionId, cursor: cursor ?? undefined },
     { requireAuth: true, expectResults: source },
   );
-  const results = extractResults(json, source).slice(0, limit).map(normalizeCitedPair);
+  const raw = extractResults(json, source);
+  const results = raw.slice(0, limit).map(normalizeCitedPair);
   const totalAuthorities = num((json as Row).count);
-  const nextCursor = extractCursor((json as Row).next);
+  const nextCursor = continuationCursor(raw, results.length, (json as Row).next);
   return {
     query: { opinion_id: opinionId, cursor: cursor ?? null },
     // v4 cursor-paginated list endpoints do not OMIT `count` — they DEFER it:
@@ -2252,10 +2434,11 @@ async function docketEntries(args: Row): Promise<unknown> {
   const source = "docket_entries (/docket-entries/)";
   const json = await clGet(
     "/docket-entries/",
-    { docket: docketId, page_size: limit, cursor: cursor ?? undefined },
+    { docket: docketId, cursor: cursor ?? undefined },
     { requireAuth: true, expectResults: source },
   );
-  const results = extractResults(json, source).slice(0, limit).map(normalizeDocketEntry);
+  const raw = extractResults(json, source);
+  const results = raw.slice(0, limit).map(normalizeDocketEntry);
   const totalEntries = num((json as Row).count);
   return {
     query: { docket_id: docketId, cursor: cursor ?? null },
@@ -2265,7 +2448,7 @@ async function docketEntries(args: Row): Promise<unknown> {
     total_entries: totalEntries,
     total_reported: totalEntries != null,
     returned: results.length,
-    next_cursor: extractCursor((json as Row).next),
+    next_cursor: continuationCursor(raw, results.length, (json as Row).next),
     note:
       "RECAP holds what its users have purchased from PACER; a missing entry or document may still " +
       "exist on PACER. Docket entries record what was FILED, not what was decided.",
@@ -2562,6 +2745,8 @@ export function createServer(): Server {
       const given = (args ?? {}) as Row;
       const accepted = acceptedArgsOf(TOOLS, name);
       if (accepted) validateArgs(name, accepted, given);
+      const props = (TOOLS.find((t) => t.name === name)?.inputSchema as { properties?: Record<string, { type?: string }> } | undefined)?.properties;
+      if (props) validateArgTypes(name, props, given);
       const result = await handler(given);
       return { content: [{ type: "text", text: JSON.stringify(withDisclaimer(result), null, 2) }] };
     } catch (err) {
