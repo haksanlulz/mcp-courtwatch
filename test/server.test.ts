@@ -973,7 +973,9 @@ describe("citation_lookup", () => {
     fetchMock.mockResolvedValueOnce(jsonResponse(CITATION_LOOKUP_EDGE));
     const body = payload(await call("citation_lookup", { text: "576 U.S. 644 et al." }));
 
-    expect(body.citations_checked).toBe(3);
+    // Three recognized, but the over-cap one was not looked up.
+    expect(body.citations_recognized).toBe(3);
+    expect(body.citations_checked).toBe(2);
     expect(body.found).toBe(1);
     expect(body.not_found).toBe(0);
     expect(body.invalid).toBe(1);
